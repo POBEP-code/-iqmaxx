@@ -1,10 +1,12 @@
 'use client';
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
-import {CATS,LANGS,LANG_NAMES,Lang,T} from '@/lib/i18n';
+import {CATS,LANGS,LANG_NAMES,Lang,THEMES,Theme,T} from '@/lib/i18n';
 import {S,key,useStore} from '@/lib/store';
-import {Article,Item,Photo,article,feed,newest,search} from '@/lib/wiki';
+import {Article,Item,Photo,article,cardPhoto,feed,newest,search} from '@/lib/wiki';
+import {FONTS} from '@/lib/fonts';
 import {PHOTO_OVERRIDES} from '@/lib/photoConfig';
 import {CONFIGURED,Video,parseVideo} from '@/lib/videos';
+import {LOCAL_ITEMS,findLocal} from '@/lib/local';
 import {countWords,setCachedWords,useWords} from '@/lib/words';
 
 function useAsync<X>(fn:()=>Promise<X>,deps:any[]){
@@ -14,9 +16,25 @@ function useAsync<X>(fn:()=>Promise<X>,deps:any[]){
 }
 type TT=(typeof T)['uk'];
 const catIcon=(c?:string)=>CATS.find(x=>x.id===c)?.i??'📖';
-const Img=({i}:{i:Item})=>i.img?<img src={i.img} alt="" loading="lazy"/>:<div className="ph">{catIcon(i.cat)}</div>;
+const thumbCache=new Map<string,string|null>();
+function useThumb(i:Item,enabled:boolean){
+ const k=key(i);const[u,setU]=useState<string|null|undefined>(thumbCache.get(k));
+ useEffect(()=>{if(!enabled||thumbCache.has(k))return;let ok=true;
+  cardPhoto(i.lang,i.title).then(x=>{thumbCache.set(k,x);ok&&setU(x)},()=>{thumbCache.set(k,null);ok&&setU(null)});return()=>{ok=false}},[k,enabled]);
+ return u??thumbCache.get(k)??null;
+}
+/** Card image: Wikipedia lead thumbnail; if it is missing or fails to load, the first free Commons image of the article; otherwise the category icon. */
+function Img({i}:{i:Item}){
+ const ref=useRef<HTMLDivElement>(null);const[seen,setSeen]=useState(false);const[err,setErr]=useState(0);
+ const own=!!findLocal(i.lang,i.title);
+ const fb=useThumb(i,seen&&!own&&(!i.img||err>0));
+ const src=err===0?(i.img||fb):(err===1&&i.img?fb:null);
+ useEffect(()=>{const e=ref.current;if(!e||seen)return;if(!('IntersectionObserver' in window)){setSeen(true);return}
+  const o=new IntersectionObserver(([x])=>{if(x.isIntersecting){setSeen(true);o.disconnect()}},{rootMargin:'200px'});o.observe(e);return()=>o.disconnect()},[seen,!!src]);
+ return src?<img src={src} alt="" loading="lazy" decoding="async" onError={()=>setErr(n=>n+1)}/>:<div className="ph" ref={ref}>{catIcon(i.cat)}</div>;
+}
 
-const fmt=(n:number,t:TT)=>`${n.toLocaleString(t.loc)} ${t.words} · ${Math.max(1,Math.round(n/200))} ${t.readTime}`;
+const fmt=(n:number,t:TT)=>`${n.toLocaleString(t.loc)} ${t.words} · ${Math.max(1,Math.round(n/t.wpm))} ${t.readTime}`;
 function Meta({i,t}:{i:Item;t:TT}){
  const ref=useRef<HTMLDivElement>(null);const[seen,setSeen]=useState(false);
  useEffect(()=>{const e=ref.current;if(!e)return;if(!('IntersectionObserver' in window)){setSeen(true);return}
@@ -52,6 +70,7 @@ function Home({s,t,open,goCat,goProfile}:{s:S;t:TT;open:(i:Item)=>void;goCat:(c:
    {d.daily&&<><h2 style={{marginTop:0}}>{t.daily}</h2><button className="hero" onClick={()=>open(d.daily!)}><Img i={d.daily}/><div className="pad"><div className="t" style={{fontSize:20}}>{d.daily.title}</div><div className="ex">{d.daily.extract}</div><Meta i={d.daily} t={t}/></div></button></>}
    <h2>{t.forYou}</h2>
    {rc.length?<Load st={rec} t={t}>{r=><HRow items={r} open={open} t={t}/>}</Load>:<div className="box">{t.pickInt}<div className="f"><button className="btn" onClick={goProfile}>{t.pick}</button></div></div>}
+   {LOCAL_ITEMS.some(i=>i.lang===l)&&<><h2>{t.own}</h2><HRow items={LOCAL_ITEMS.filter(i=>i.lang===l)} open={open} t={t}/></>}
    <h2>{t.digest}</h2><Load st={dig} t={t}>{r=><List items={r} open={open} t={t}/>}</Load>
    <h2>{t.popular}</h2><HRow items={d.popular} open={open} t={t}/>
   </>}</Load>
@@ -84,12 +103,24 @@ function Favorites({s,t,open,toggle,goLib}:{s:S;t:TT;open:(i:Item)=>void;toggle:
   :<List items={s[tab]} open={open} t={t}/>}</div>;
 }
 
+const SW:Record<Theme,string>={auto:'linear-gradient(90deg,#faf8f5 50%,#15181a 50%)',light:'#faf8f5',dark:'#15181a',pink:'hsl(335 55% 24%)',blue:'hsl(205 60% 22%)',green:'hsl(155 50% 20%)',red:'hsl(352 62% 24%)'};
+const HUE:Record<string,[number,number]>={pink:[335,55],blue:[205,60],green:[155,50],red:[352,62]};
+const COLORED:Theme[]=['pink','blue','green','red'];
+function hsl2hex(h:number,s:number,l:number){s/=100;l/=100;const a=s*Math.min(l,1-l);const f=(n:number)=>{const k=(n+h/30)%12;return Math.round(255*(l-a*Math.max(-1,Math.min(k-3,9-k,1)))).toString(16).padStart(2,'0')};return '#'+f(0)+f(8)+f(4)}
+function metaColor(theme:Theme,depth:number){
+ if(HUE[theme])return hsl2hex(HUE[theme][0],HUE[theme][1],20-0.13*depth);
+ if(theme==='dark')return '#15181a';if(theme==='light')return '#faf8f5';
+ return matchMedia('(prefers-color-scheme: dark)').matches?'#15181a':'#faf8f5';
+}
 function Profile({s,up,reset,t}:{s:S;up:(p:Partial<S>)=>void;reset:()=>void;t:TT}){
  const Seg=<V extends string>({v,o,set}:{v:V;o:[V,string][];set:(x:V)=>void})=><div className="f">{o.map(([k,n])=><button key={k} className={'chip'+(v===k?' on':'')} onClick={()=>set(k)}>{n}</button>)}</div>;
  return <div className="fade"><h1>{t.me}</h1>
   <div className="lbl">{t.name}</div><input className="in" value={s.name} onChange={e=>up({name:e.target.value})}/>
-  <div className="lbl">{t.lang}</div><Seg v={s.lang} o={LANGS.map(l=>[l,LANG_NAMES[l]] as [Lang,string])} set={(x:Lang)=>up({lang:x})}/>
-  <div className="lbl">{t.theme}</div><Seg v={s.theme} o={[['auto',t.auto],['light',t.light],['dark',t.dark]]} set={x=>up({theme:x})}/>
+  {LANGS.length>1&&<><div className="lbl">{t.lang}</div><Seg v={s.lang} o={LANGS.map(l=>[l,LANG_NAMES[l]] as [Lang,string])} set={(x:Lang)=>up({lang:x})}/></>}
+  <div className="lbl">{t.theme}</div><div className="f">{THEMES.map(k=><button key={k} className={'chip'+(s.theme===k?' on':'')} onClick={()=>up({theme:k})}><span className="sw" style={{background:SW[k]}}/>{t[k]}</button>)}</div>
+  {COLORED.includes(s.theme)&&<><div className="lbl">{t.depth}: {s.depth}%</div><input type="range" min={0} max={100} value={s.depth} onChange={e=>up({depth:+e.target.value})} style={{width:'100%'}} aria-label={t.depth}/>
+   <div className="f" style={{justifyContent:'space-between',fontSize:12,color:'var(--mu)',margin:0}}><span>{t.depthLo}</span><span>{t.depthHi}</span></div></>}
+  <div className="lbl">{t.font}</div><div className="f">{FONTS.map(f=><button key={f.id} className={'chip'+(s.font===f.id?' on':'')} style={f.css?{fontFamily:`${f.css},sans-serif`}:undefined} onClick={()=>up({font:f.id})}>{f.id==='sys'?t.fontSys:f.name}</button>)}</div>
   <div className="lbl">{t.size}: {s.size}px</div><input type="range" min={15} max={26} value={s.size} onChange={e=>up({size:+e.target.value})} style={{width:'100%'}}/>
   <div className="lbl">{t.interests}</div><div className="f">{CATS.map(c=><button key={c.id} className={'chip'+(s.interests.includes(c.id)?' on':'')} onClick={()=>up({interests:s.interests.includes(c.id)?s.interests.filter(x=>x!==c.id):[...s.interests,c.id]})}>{c.i} {t.cat[c.id]}</button>)}</div>
   <div className="lbl">{t.stats}: {s.read.length}</div>
@@ -103,7 +134,7 @@ function Fig({p,alt}:{p:Photo;alt:string}){
   <figcaption><a href={p.page} target="_blank" rel="noreferrer">{p.credit}</a> · {p.license}</figcaption></figure>;
 }
 
-function Reader({it,s,up,toggle,t,close,openOther}:{it:Item;s:S;up:(p:Partial<S>)=>void;toggle:(f:'fav'|'marks',i:Item,force?:boolean)=>void;t:TT;close:()=>void;openOther:(i:Item)=>void}){
+function Reader({it,s,up,toggle,t,close}:{it:Item;s:S;up:(p:Partial<S>)=>void;toggle:(f:'fav'|'marks',i:Item,force?:boolean)=>void;t:TT;close:()=>void}){
  const a=useAsync(()=>article(it.lang,it.title),[key(it)]);
  const[rd,setRd]=useState(false);const[sum,setSum]=useState(false);const[qs,setQs]=useState('');const[ans,setAns]=useState<string[]|null>(null);
  const ref=useRef<HTMLDivElement>(null);const k=key(it);
@@ -117,12 +148,12 @@ function Reader({it,s,up,toggle,t,close,openOther}:{it:Item;s:S;up:(p:Partial<S>
  const summary=paras.slice(0,2).join(' ').split(/(?<=[.!?])\s+/).slice(0,4).join(' ');
  const ask=()=>{const w=qs.toLowerCase().split(/[^\p{L}\d]+/u).filter(x=>x.length>3).map(x=>x.slice(0,Math.max(4,x.length-2)));
   const sc=paras.map(p=>({p,n:w.filter(x=>p.toLowerCase().includes(x)).length})).filter(x=>x.n>0).sort((x,y)=>y.n-x.n).slice(0,2);setAns(sc.map(x=>x.p.length>420?x.p.slice(0,420)+'…':x.p))};
- const share=async()=>{const u=a.d?.url??location.href;try{if(navigator.share)await navigator.share({title:it.title,url:u});else{await navigator.clipboard.writeText(u);alert(t.copied)}}catch{}};
+ const share=async()=>{const u=a.d?.url||location.origin;try{if(navigator.share)await navigator.share({title:it.title,url:u});else{await navigator.clipboard.writeText(u);alert(t.copied)}}catch{}};
 
  const ov=PHOTO_OVERRIDES[k];
  const start=ov?ov.start:a.d?.photos[0];
  const end=ov?ov.end:a.d?.photos[1];
- const wc=useMemo(()=>a.d?countWords(a.d.text):0,[a.d]);
+ const wc=useMemo(()=>a.d?countWords(a.d.text,it.lang):0,[a.d]);
  useEffect(()=>{if(a.d)setCachedWords(it.lang,it.title,wc)},[a.d,wc]); // eslint-disable-line
  return <div className={'art'+(rd?' reader':'')} ref={ref} onScroll={onScroll}>
   <div className="bar"><button className="ib" onClick={close} aria-label={t.back}>‹</button><div className="sp"/>
@@ -132,14 +163,13 @@ function Reader({it,s,up,toggle,t,close,openOther}:{it:Item;s:S;up:(p:Partial<S>
    <button className="ib" onClick={share} title={t.share}>⎋</button></div>
   <div className="body" style={{fontSize:s.size}}>
    <Load st={a} t={t}>{d=><>
-    {start&&<Fig p={start} alt={d.title}/>}<h1>{d.title}</h1>
-    {!rd&&<div className="box">{fmt(wc,t)} · <a href={d.url} style={{color:'var(--ac)'}}>{t.src}</a>
+    {start?<Fig p={start} alt={d.title}/>:d.local?<div className="cover" aria-hidden="true">{catIcon(it.cat)}</div>:null}<h1>{d.title}</h1>
+    {!rd&&<div className="box">{fmt(wc,t)} · {d.local?t.srcLocal:<a href={d.url} style={{color:'var(--ac)'}}>{t.src}</a>}
      <div className="f">
       <button className="btn g" onClick={()=>setSum(!sum)}>{t.summary}</button>
-      {d.other?<button className="btn g" onClick={()=>openOther({title:d.other!.title,lang:d.other!.lang,cat:it.cat})}>{d.other.lang==='uk'?t.toUk:t.toPcm}</button>
-       :d.lang==='pcm'?<a className="btn g" href={`https://translate.google.com/translate?sl=auto&tl=uk&u=${encodeURIComponent(d.url)}`} target="_blank" rel="noreferrer">{t.translate}</a>:null}
      </div>
      {sum&&<p>{summary}</p>}
+     {d.local&&<p>{t.localNote}</p>}
      <div className="f"><input className="in" style={{fontSize:14,padding:'9px 12px'}} value={qs} placeholder={t.ask} onChange={e=>setQs(e.target.value)} onKeyDown={e=>e.key==='Enter'&&ask()}/><button className="btn" onClick={ask}>{t.askBtn}</button></div>
      {ans&&(ans.length?<><b>{t.ans}:</b>{ans.map((x,i)=><p key={i}>{x}</p>)}</>:<p>{t.noAns}</p>)}
     </div>}
@@ -204,7 +234,8 @@ export default function Page(){
  const{s,up,reset,toggle,ready}=useStore();const t=T[s.lang];
  const[tab,setTab]=useState<'home'|'search'|'videos'|'saved'|'me'>('home');const[cat,setCat]=useState('');
  const[stack,setStack]=useState<Item[]>([]);const cur=stack[stack.length-1];
- useEffect(()=>{const d=document.documentElement;d.dataset.theme=s.theme;d.lang=s.lang;document.title=t.app},[s.theme,s.lang,t.app]);
+ useEffect(()=>{const d=document.documentElement;d.dataset.theme=s.theme;d.dataset.font=s.font;d.style.setProperty('--depth',String(s.depth));d.lang=s.lang==='zh'?'zh-Hans':s.lang;document.title=t.app;
+  const c=metaColor(s.theme,s.depth);document.querySelectorAll('meta[name="theme-color"]').forEach(m=>m.setAttribute('content',c))},[s.theme,s.font,s.depth,s.lang,t.app]);
  useEffect(()=>{if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{})},[]);
  const open=useCallback((i:Item)=>setStack(x=>[...x,i]),[]);
  const withCat=(i:Item)=>i.cat||!cat?i:{...i,cat};
@@ -218,6 +249,6 @@ export default function Page(){
    {tab==='me'&&<Profile s={s} up={up} reset={reset} t={t}/>}
   </main>}
   <nav className="tabs">{tabs.map(([k,i,n])=><button key={k} className={tab===k?'on':''} onClick={()=>setTab(k)}><i>{i}</i>{n}</button>)}</nav>
-  {cur&&<Reader key={cur.lang+cur.title+stack.length} it={cur} s={s} up={up} toggle={toggle} t={t} close={()=>setStack(x=>x.slice(0,-1))} openOther={i=>setStack(x=>[...x.slice(0,-1),i])}/>}
+  {cur&&<Reader key={cur.lang+cur.title+stack.length} it={cur} s={s} up={up} toggle={toggle} t={t} close={()=>setStack(x=>x.slice(0,-1))}/>}
  </>;
 }
